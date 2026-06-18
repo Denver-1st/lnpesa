@@ -11,7 +11,6 @@ import {
   Zap,
   Search,
   Store,
-  Wallet,
   ArrowDownLeft,
   ArrowUpRight,
   Clock,
@@ -20,12 +19,13 @@ import {
   AlertCircle,
   Shield,
   Activity,
+  AtSign,
 } from 'lucide-react';
 
 const STATE_META: Record<SwapState, { color: string; icon: React.ReactNode; label: string }> = {
   requested: { color: 'bg-blue-500/10 text-blue-400 border-blue-500/30', icon: <Clock className="h-3 w-3" />, label: 'Requested' },
-  escrow_pending: { color: 'bg-yellow-500/10 text-yellow-400 border-yellow-500/30', icon: <Clock className="h-3 w-3" />, label: 'Escrow Pending' },
-  escrow_settled: { color: 'bg-purple-500/10 text-purple-400 border-purple-500/30', icon: <CheckCircle2 className="h-3 w-3" />, label: 'Escrow Settled' },
+  payment_pending: { color: 'bg-yellow-500/10 text-yellow-400 border-yellow-500/30', icon: <Clock className="h-3 w-3" />, label: 'Payment Pending' },
+  payment_received: { color: 'bg-purple-500/10 text-purple-400 border-purple-500/30', icon: <CheckCircle2 className="h-3 w-3" />, label: 'Payment Received' },
   fulfilled: { color: 'bg-green-500/10 text-green-400 border-green-500/30', icon: <CheckCircle2 className="h-3 w-3" />, label: 'Fulfilled' },
   cancelled: { color: 'bg-slate-500/10 text-slate-400 border-slate-500/30', icon: <XCircle className="h-3 w-3" />, label: 'Cancelled' },
   failed: { color: 'bg-red-500/10 text-red-400 border-red-500/30', icon: <AlertCircle className="h-3 w-3" />, label: 'Failed' },
@@ -117,6 +117,13 @@ export default function AgentDashboard() {
                     {agentDef.data.commissionBps !== undefined && (
                       <InfoBox label="Commission" value={`${(agentDef.data.commissionBps / 100).toFixed(2)}%`} />
                     )}
+                    <div className="rounded-md bg-slate-950/50 border border-slate-800 p-3 flex items-center gap-2">
+                      <AtSign className="h-4 w-4 text-yellow-400 shrink-0" />
+                      <div className="min-w-0">
+                        <p className="text-xs text-slate-500 mb-0.5">Lightning Address</p>
+                        <p className="text-sm font-medium text-slate-200 truncate">{agentDef.data.lightningAddress}</p>
+                      </div>
+                    </div>
                     <div className="rounded-md bg-slate-950/50 border border-slate-800 p-2">
                       <p className="text-xs text-slate-500 mb-1">Escrow Reference (naddr)</p>
                       <code className="text-[11px] text-slate-400 font-mono break-all">{agentDef.data.escrowNaddr}</code>
@@ -140,11 +147,20 @@ export default function AgentDashboard() {
               <CardContent>
                 {escrow.isLoading && <Skeleton className="h-20 w-full bg-slate-800" />}
                 {escrow.data && (
-                  <div className="grid grid-cols-2 gap-3">
-                    <InfoBox label="Mechanism" value={escrow.data.mechanism} />
-                    <InfoBox label="Network" value={escrow.data.network} />
-                    <InfoBox label="Settlement Timeout" value={`${escrow.data.settlementTimeout}s`} />
-                    <InfoBox label="Max Amount" value={`${escrow.data.maxAmountMsat.toLocaleString()} msat`} />
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-2 gap-3">
+                      <InfoBox label="Mechanism" value={escrow.data.mechanism} />
+                      <InfoBox label="Network" value={escrow.data.network} />
+                      <InfoBox label="Settlement Timeout" value={`${escrow.data.settlementTimeout}s`} />
+                      <InfoBox label="Max Amount" value={`${escrow.data.maxAmountMsat.toLocaleString()} msat`} />
+                    </div>
+                    <div className="rounded-md bg-slate-950/50 border border-slate-800 p-3 flex items-center gap-2">
+                      <AtSign className="h-4 w-4 text-green-400 shrink-0" />
+                      <div className="min-w-0">
+                        <p className="text-xs text-slate-500 mb-0.5">Settlement Address</p>
+                        <p className="text-sm font-medium text-slate-200 truncate">{escrow.data.lightningAddress}</p>
+                      </div>
+                    </div>
                   </div>
                 )}
                 {escrow.data === null && !escrow.isLoading && (
@@ -199,6 +215,12 @@ export default function AgentDashboard() {
                             <span>{(swap.msatAmount / 1000).toLocaleString()} sats @ {swap.rate} msat/unit</span>
                             <span>{new Date(swap.event.created_at * 1000).toLocaleString()}</span>
                           </div>
+                          {swap.lnAddress && (
+                            <div className="mt-1 flex items-center gap-1 text-[10px] text-slate-600">
+                              <AtSign className="h-2.5 w-2.5" />
+                              <span className="truncate">{swap.lnAddress}</span>
+                            </div>
+                          )}
                           {swap.paymentHash && (
                             <div className="mt-1 text-[10px] text-slate-600 font-mono truncate">
                               hash: {swap.paymentHash}

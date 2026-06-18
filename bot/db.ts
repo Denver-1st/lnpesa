@@ -30,6 +30,7 @@ export interface AgentRecord {
   kioskName: string;
   currency: string;
   floatMsat: number;
+  lightningAddress: string; // agent's LN address for settlement
   escrowNaddr: string;
   agentNaddr: string;
   onboardedAt: number;
@@ -45,6 +46,7 @@ export interface SwapRecord {
   currency: string;
   msatAmount: number;
   rate: number;
+  lnAddress?: string;
   paymentHash?: string;
   previousEventId?: string;
   createdAt: number;
@@ -59,6 +61,7 @@ interface RegisterAgentInput {
   kioskName: string;
   currency: string;
   floatMsat: number;
+  lightningAddress: string;
   escrowNaddr: string;
   agentNaddr: string;
   onboardedAt: number;
@@ -112,18 +115,19 @@ export class AgentDB {
   private migrate() {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS agents (
-        telegram_id   INTEGER PRIMARY KEY,
-        agent_number  TEXT NOT NULL UNIQUE,
-        pubkey        TEXT NOT NULL UNIQUE,
-        nsec_enc      TEXT NOT NULL,
-        npub          TEXT NOT NULL,
-        kiosk_name    TEXT NOT NULL,
-        currency      TEXT NOT NULL,
-        float_msat    INTEGER NOT NULL,
-        escrow_naddr  TEXT NOT NULL,
-        agent_naddr   TEXT NOT NULL,
-        onboarded_at  INTEGER NOT NULL,
-        created_at    INTEGER NOT NULL DEFAULT (unixepoch())
+        telegram_id       INTEGER PRIMARY KEY,
+        agent_number      TEXT NOT NULL UNIQUE,
+        pubkey            TEXT NOT NULL UNIQUE,
+        nsec_enc          TEXT NOT NULL,
+        npub              TEXT NOT NULL,
+        kiosk_name        TEXT NOT NULL,
+        currency          TEXT NOT NULL,
+        float_msat        INTEGER NOT NULL,
+        lightning_address TEXT NOT NULL DEFAULT '',
+        escrow_naddr      TEXT NOT NULL,
+        agent_naddr       TEXT NOT NULL,
+        onboarded_at      INTEGER NOT NULL,
+        created_at        INTEGER NOT NULL DEFAULT (unixepoch())
       );
 
       CREATE INDEX IF NOT EXISTS idx_agents_pubkey ON agents(pubkey);
@@ -137,6 +141,7 @@ export class AgentDB {
         currency        TEXT NOT NULL,
         msat_amount     INTEGER NOT NULL,
         rate            REAL NOT NULL,
+        ln_address      TEXT,
         payment_hash    TEXT,
         previous_event  TEXT,
         created_at      INTEGER NOT NULL,
@@ -146,13 +151,25 @@ export class AgentDB {
       CREATE INDEX IF NOT EXISTS idx_swaps_agent ON swaps(agent_pubkey);
       CREATE INDEX IF NOT EXISTS idx_swaps_state ON swaps(state);
     `);
+
+    // Migration for existing databases: add lightning_address column if missing
+    try {
+      this.db.exec('ALTER TABLE agents ADD COLUMN lightning_address TEXT NOT NULL DEFAULT ""');
+    } catch {
+      // Column already exists
+    }
+    try {
+      this.db.exec('ALTER TABLE swaps ADD COLUMN ln_address TEXT');
+    } catch {
+      // Column already exists
+    }
   }
 
   /** Register a new agent (from WebApp onboarding data). */
   registerAgent(input: RegisterAgentInput): AgentRecord {
     const stmt = this.db.prepare(`
-      INSERT INTO agents (telegram_id, agent_number, pubkey, nsec_enc, npub, kiosk_name, currency, float_msat, escrow_naddr, agent_naddr, onboarded_at)
-      VALUES (@telegramId, @agentNumber, @pubkey, @nsecEnc, @npub, @kioskName, @currency, @floatMsat, @escrowNaddr, @agentNaddr, @onboardedAt)
+      INSERT INTO agents (telegram_id, agent_number, pubkey, nsec_enc, npub, kiosk_name, currency, float_msat, lightning_address, escrow_naddr, agent_naddr, onboarded_at)
+      VALUES (@telegramId, @agentNumber, @pubkey, @nsecEnc, @npub, @kioskName, @currency, @floatMsat, @lightningAddress, @escrowNaddr, @agentNaddr, @onboardedAt)
       ON CONFLICT(telegram_id) DO UPDATE SET
         agent_number = @agentNumber,
         pubkey = @pubkey,
@@ -161,6 +178,7 @@ export class AgentDB {
         kiosk_name = @kioskName,
         currency = @currency,
         float_msat = @floatMsat,
+        lightning_address = @lightningAddress,
         escrow_naddr = @escrowNaddr,
         agent_naddr = @agentNaddr,
         onboarded_at = @onboardedAt
@@ -175,6 +193,7 @@ export class AgentDB {
       kioskName: input.kioskName,
       currency: input.currency,
       floatMsat: input.floatMsat,
+      lightningAddress: input.lightningAddress,
       escrowNaddr: input.escrowNaddr,
       agentNaddr: input.agentNaddr,
       onboardedAt: input.onboardedAt,
@@ -201,10 +220,10 @@ export class AgentDB {
   }
 
   /** Record a swap event in the operational DB. */
-  recordSwap(input: Omit<SwapRecord, 'previousEventId'> & { previousEventId?: string }): void {
+  recordSwap(input: Omit<SwapRecord, 'previousEventId' | 'lnAddress'> & { previousEventId?: string; lnAddress?: string }): void {
     const stmt = this.db.prepare(`
-      INSERT OR REPLACE INTO swaps (event_id, agent_pubkey, direction, state, fiat_amount, currency, msat_amount, rate, payment_hash, previous_event, created_at)
-      VALUES (@eventId, @agentPubkey, @direction, @state, @fiatAmount, @currency, @msatAmount, @rate, @paymentHash, @previousEventId, @createdAt)
+      INSERT OR REPLACE INTO swaps (event_id, agent_pubkey, direction, state, fiat_amount, currency, msat_amount, rate, ln_address, payment_hash, previous_event, created_at)
+      VALUES (@eventId, @agentPubkey, @direction, @state, @fiatAmount, @currency, @msatAmount, @rate, @lnAddress, @paymentHash, @previousEventId, @createdAt)
     `);
 
     stmt.run({
@@ -216,6 +235,7 @@ export class AgentDB {
       currency: input.currency,
       msatAmount: input.msatAmount,
       rate: input.rate,
+      lnAddress: input.lnAddress ?? null,
       paymentHash: input.paymentHash ?? null,
       previousEventId: input.previousEventId ?? null,
       createdAt: input.createdAt,
@@ -237,6 +257,7 @@ export class AgentDB {
       currency: row.currency,
       msatAmount: row.msat_amount,
       rate: row.rate,
+      ...(row.ln_address && { lnAddress: row.ln_address }),
       ...(row.payment_hash && { paymentHash: row.payment_hash }),
       ...(row.previous_event && { previousEventId: row.previous_event }),
       createdAt: row.created_at,
@@ -253,6 +274,7 @@ export class AgentDB {
       kioskName: row.kiosk_name,
       currency: row.currency,
       floatMsat: row.float_msat,
+      lightningAddress: row.lightning_address ?? '',
       escrowNaddr: row.escrow_naddr,
       agentNaddr: row.agent_naddr,
       onboardedAt: row.onboarded_at,

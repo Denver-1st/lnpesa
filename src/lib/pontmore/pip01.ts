@@ -13,6 +13,7 @@
  *   d                   — descriptor identifier ("escrow:<agent-number>")
  *   mechanism           — escrow mechanism type
  *   network             — lightning network
+ *   ln_address          — agent's Lightning Address (for lightning_address mechanism)
  *   settlement_timeout  — max seconds before escrow expiry
  *   min_amount_msat     — minimum swap amount
  *   max_amount_msat     — maximum swap amount
@@ -50,6 +51,7 @@ export function compileEscrowDescriptor(
   const {
     network,
     mechanism,
+    lightningAddress,
     settlementTimeout,
     minAmountMsat,
     maxAmountMsat,
@@ -60,6 +62,7 @@ export function compileEscrowDescriptor(
     ['d', escrowDescriptorId(agentNumber)],
     ['mechanism', mechanism],
     ['network', network],
+    ['ln_address', lightningAddress],
     ['settlement_timeout', String(settlementTimeout)],
     ['min_amount_msat', String(minAmountMsat)],
     ['max_amount_msat', String(maxAmountMsat)],
@@ -76,6 +79,7 @@ export function compileEscrowDescriptor(
     version: 1,
     mechanism,
     network,
+    lightning_address: lightningAddress,
     settlement_timeout: settlementTimeout,
     limits: {
       min_msat: minAmountMsat,
@@ -104,12 +108,13 @@ export function parseEscrowDescriptor(event: NostrEvent): EscrowDescriptor | nul
   const id = getTag('d');
   const mechanism = getTag('mechanism');
   const network = getTag('network');
+  const lightningAddress = getTag('ln_address');
   const settlementTimeout = getTag('settlement_timeout');
   const minAmountMsat = getTag('min_amount_msat');
   const maxAmountMsat = getTag('max_amount_msat');
   const cltvExpiryDelta = getTag('cltv_expiry_delta');
 
-  if (!id || !mechanism || !network || !settlementTimeout || !minAmountMsat || !maxAmountMsat) {
+  if (!id || !mechanism || !network || !lightningAddress || !settlementTimeout || !minAmountMsat || !maxAmountMsat) {
     return null;
   }
 
@@ -117,6 +122,7 @@ export function parseEscrowDescriptor(event: NostrEvent): EscrowDescriptor | nul
     id,
     network: network as EscrowDescriptor['network'],
     mechanism: mechanism as EscrowDescriptor['mechanism'],
+    lightningAddress,
     settlementTimeout: parseInt(settlementTimeout, 10),
     minAmountMsat: parseInt(minAmountMsat, 10),
     maxAmountMsat: parseInt(maxAmountMsat, 10),

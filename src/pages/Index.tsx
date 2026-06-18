@@ -89,7 +89,7 @@ const Index = () => {
             pip="PIP-01"
             kind="30361"
             title="Escrow Descriptor"
-            description="Declares the escrow mechanism (lightning_hold_invoice) and settlement parameters before agent discovery."
+            description="Declares the settlement mechanism (lightning_address) and the agent's Lightning Address before agent discovery."
             icon={<Shield className="h-5 w-5 text-green-400" />}
           />
           <ProtocolCard
@@ -117,7 +117,7 @@ const Index = () => {
             num="1"
             icon={<Smartphone className="h-5 w-5 text-yellow-400" />}
             title="Open Telegram"
-            description="Customer taps /start in the PesaLN bot. Inline keyboard: Withdraw, Deposit, or Become an Agent."
+            description="Customer taps /start. Customers can withdraw cash. Agents see a menu to initiate deposits and view their profile."
           />
           <StepCard
             num="2"
@@ -128,14 +128,14 @@ const Index = () => {
           <StepCard
             num="3"
             icon={<Shield className="h-5 w-5 text-green-400" />}
-            title="Escrow Published"
-            description="PIP-01 escrow descriptor and PIP-00 agent definition are published to Nostr relays. Identity sent to bot."
+            title="Lightning Address Declared"
+            description="PIP-01 escrow descriptor + PIP-00 agent definition published to Nostr. The agent's Lightning Address is the settlement endpoint."
           />
           <StepCard
             num="4"
             icon={<Zap className="h-5 w-5 text-yellow-400" />}
             title="Swaps Execute"
-            description="Customer withdrawals create PIP-02 swap requests targeting the agent's pubkey. Hold invoices enforce escrow."
+            description="Customers initiate withdrawals (pay Lightning → get cash). Agents initiate deposits (collect cash → send Lightning). Settlement via Lightning Addresses."
           />
         </div>
       </section>
@@ -160,8 +160,8 @@ const Index = () => {
           />
           <FeatureCard
             icon={<Wallet className="h-5 w-5 text-yellow-400" />}
-            title="Lightning Escrow"
-            description="Hold invoices lock funds during swaps. Settlement is atomic — either both sides complete or neither does."
+            title="Lightning Address Settlement"
+            description="Agents declare their LN address — payments settle via LNURL-pay. No Lightning node, no channel management. Works with Wallet of Satoshi, Phoenix, and more."
           />
         </div>
       </section>

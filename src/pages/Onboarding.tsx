@@ -8,10 +8,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
 import { Progress } from '@/components/ui/progress';
-import { Skeleton } from '@/components/ui/skeleton';
 import { useToast } from '@/hooks/useToast';
 import { useAgentOnboarding, type OnboardingFormData } from '@/hooks/useAgentOnboarding';
-import { CURRENCIES, type AgentCurrency } from '@/lib/pontmore/types';
+import { CURRENCIES, isValidLightningAddress, type AgentCurrency } from '@/lib/pontmore/types';
 import { initTelegramWebApp, sendToBot, isTelegramWebApp, getTelegramUser } from '@/lib/telegram';
 import {
   Zap,
@@ -25,13 +24,13 @@ import {
   KeyRound,
   Hash,
   AlertTriangle,
-  ExternalLink,
   Loader2,
   Terminal,
+  AtSign,
 } from 'lucide-react';
 import { useEffect } from 'react';
 
-const STEPS = ['Identity', 'Currency & Float', 'Review', 'Credentials'] as const;
+const STEPS = ['Identity', 'Lightning Address', 'Currency & Float', 'Review', 'Credentials'] as const;
 
 export default function Onboarding() {
   useSeoMeta({
@@ -46,6 +45,7 @@ export default function Onboarding() {
 
   // Form state
   const [kioskName, setKioskName] = useState('');
+  const [lightningAddress, setLightningAddress] = useState('');
   const [currency, setCurrency] = useState<AgentCurrency>('KES');
   const [floatAmount, setFloatAmount] = useState('');
   const [location, setLocation] = useState('');
@@ -58,8 +58,9 @@ export default function Onboarding() {
   const canProceed = () => {
     switch (step) {
       case 0: return kioskName.trim().length >= 2;
-      case 1: return floatAmount !== '' && parseFloat(floatAmount) > 0;
-      case 2: return true;
+      case 1: return isValidLightningAddress(lightningAddress.trim());
+      case 2: return floatAmount !== '' && parseFloat(floatAmount) > 0;
+      case 3: return true;
       default: return false;
     }
   };
@@ -69,12 +70,13 @@ export default function Onboarding() {
       kioskName: kioskName.trim(),
       currency,
       floatAmount: parseFloat(floatAmount),
+      lightningAddress: lightningAddress.trim(),
       ...(location.trim() && { location: location.trim() }),
     };
 
     try {
       await onboard(formData);
-      setStep(3); // Move to credentials step
+      setStep(4); // Move to credentials step
     } catch {
       toast({
         title: 'Onboarding failed',
@@ -127,16 +129,16 @@ export default function Onboarding() {
 
       <div className="container mx-auto px-4 py-6 max-w-2xl">
         {/* Progress */}
-        {step < 3 && (
+        {step < 4 && (
           <div className="mb-6">
             <div className="flex justify-between mb-2">
-              {STEPS.slice(0, 3).map((label, i) => (
+              {STEPS.slice(0, 4).map((label, i) => (
                 <span key={label} className={`text-xs font-medium ${i <= step ? 'text-yellow-400' : 'text-slate-500'}`}>
                   {i + 1}. {label}
                 </span>
               ))}
             </div>
-            <Progress value={((step + 1) / 3) * 100} className="h-1.5 bg-slate-800" />
+            <Progress value={((step + 1) / 4) * 100} className="h-1.5 bg-slate-800" />
           </div>
         )}
 
@@ -182,7 +184,51 @@ export default function Onboarding() {
           </Card>
         )}
 
-        {/* Step 1: Currency & Float */}
+        {/* Step 1: Lightning Address */}
+        {step === 1 && (
+          <Card className="border-slate-800 bg-slate-900/50">
+            <CardHeader>
+              <div className="flex items-center gap-3 mb-1">
+                <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-800">
+                  <AtSign className="h-5 w-5 text-yellow-400" />
+                </div>
+                <div>
+                  <CardTitle className="text-slate-100">Lightning Address</CardTitle>
+                  <CardDescription className="text-slate-400">Where Lightning payments will settle</CardDescription>
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="lnAddress" className="text-slate-300">Your Lightning Address</Label>
+                <Input
+                  id="lnAddress"
+                  placeholder="e.g. agent@walletofsatoshi.com"
+                  value={lightningAddress}
+                  onChange={(e) => setLightningAddress(e.target.value)}
+                  className="bg-slate-950 border-slate-700 text-slate-100 placeholder:text-slate-600"
+                  type="email"
+                  autoComplete="off"
+                />
+                <p className="text-xs text-slate-500">
+                  This is the Lightning Address from your custodial wallet (e.g. Wallet of Satoshi, Phoenix,
+                  Blixt). Customers' Lightning payments for withdrawals will settle here. You don't need
+                  your own Lightning node.
+                </p>
+              </div>
+              <div className="flex items-start gap-3 rounded-lg border border-blue-800/50 bg-blue-950/20 p-3">
+                <Shield className="h-4 w-4 text-blue-400 shrink-0 mt-0.5" />
+                <div className="text-xs text-blue-200/80">
+                  <p className="font-medium text-blue-300 mb-1">No node required</p>
+                  PesaLN uses LNURL-pay to resolve invoices from your Lightning Address. Any custodial
+                  wallet that supports Lightning Addresses works — no LND, no channel management.
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
+        {/* Step 2: Currency & Float */}
         {step === 1 && (
           <Card className="border-slate-800 bg-slate-900/50">
             <CardHeader>
@@ -233,8 +279,8 @@ export default function Onboarding() {
           </Card>
         )}
 
-        {/* Step 2: Review */}
-        {step === 2 && (
+        {/* Step 3: Review */}
+        {step === 3 && (
           <Card className="border-slate-800 bg-slate-900/50">
             <CardHeader>
               <CardTitle className="text-slate-100">Review & Generate</CardTitle>
@@ -245,6 +291,7 @@ export default function Onboarding() {
             <CardContent className="space-y-4">
               <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-4 space-y-3">
                 <ReviewRow label="Kiosk Name" value={kioskName} />
+                <ReviewRow label="Lightning Address" value={lightningAddress} />
                 <ReviewRow label="Currency" value={currency} />
                 <ReviewRow label="Float Deposit" value={parseFloat(floatAmount).toLocaleString()} />
                 {location && <ReviewRow label="Location" value={location} />}
@@ -253,7 +300,7 @@ export default function Onboarding() {
                   <p className="text-xs font-medium text-slate-400">Protocol Events to be published:</p>
                   <div className="flex items-center gap-2 text-xs">
                     <Badge variant="outline" className="border-yellow-500/30 text-yellow-400 bg-yellow-500/10">PIP-01</Badge>
-                    <span className="text-slate-400">Escrow Descriptor (Kind 30361) — <code className="text-slate-300">lightning_hold_invoice</code></span>
+                    <span className="text-slate-400">Escrow Descriptor (Kind 30361) — <code className="text-slate-300">lightning_address</code></span>
                   </div>
                   <div className="flex items-center gap-2 text-xs">
                     <Badge variant="outline" className="border-green-500/30 text-green-400 bg-green-500/10">PIP-00</Badge>
@@ -281,8 +328,8 @@ export default function Onboarding() {
           </Card>
         )}
 
-        {/* Step 3: Credentials */}
-        {step === 3 && result && (
+        {/* Step 4: Credentials */}
+        {step === 4 && result && (
           <div className="space-y-4">
             <Card className="border-green-800/50 bg-green-950/20">
               <CardContent className="pt-6">
@@ -327,6 +374,12 @@ export default function Onboarding() {
                   icon={<Store className="h-4 w-4" />}
                   label="Kiosk Name"
                   value={result.identity.kioskName}
+                />
+                <CredentialRow
+                  icon={<AtSign className="h-4 w-4" />}
+                  label="Lightning Address"
+                  value={result.identity.lightningAddress}
+                  onCopy={() => copyToClipboard(result.identity.lightningAddress, 'Lightning Address')}
                 />
                 <div className="grid grid-cols-2 gap-3">
                   <div className="rounded-md bg-slate-950/50 border border-slate-800 p-3">
@@ -401,7 +454,7 @@ export default function Onboarding() {
         )}
 
         {/* Navigation */}
-        {step < 3 && !isPending && (
+        {step < 4 && !isPending && (
           <div className="flex justify-between mt-6">
             <Button
               variant="ghost"
@@ -412,7 +465,7 @@ export default function Onboarding() {
               <ArrowLeft className="h-4 w-4 mr-2" />
               Back
             </Button>
-            {step < 2 ? (
+            {step < 3 ? (
               <Button
                 onClick={() => setStep(step + 1)}
                 disabled={!canProceed()}

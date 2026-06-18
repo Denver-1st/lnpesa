@@ -43,6 +43,7 @@ export interface OnboardingFormData {
   kioskName: string;
   currency: AgentCurrency;
   floatAmount: number; // in fiat units
+  lightningAddress: string; // agent's LN address for settlement
   location?: string;
 }
 
@@ -66,13 +67,12 @@ interface UseAgentOnboardingReturn {
 }
 
 /** Default escrow parameters for new PesaLN agents. */
-const DEFAULT_ESCROW_PARAMS: EscrowDescriptorParams = {
+const DEFAULT_ESCROW_PARAMS: Omit<EscrowDescriptorParams, 'lightningAddress'> = {
   network: 'mainnet',
-  mechanism: 'lightning_hold_invoice',
+  mechanism: 'lightning_address',
   settlementTimeout: 3600, // 1 hour
   minAmountMsat: 1_000, // 1 sat minimum
   maxAmountMsat: 100_000_000, // 100k sats maximum
-  cltvExpiryDelta: 40,
 };
 
 /** Approximate msat-per-unit conversion for float display (demo rates). */
@@ -98,7 +98,7 @@ export function useAgentOnboarding(): UseAgentOnboardingReturn {
 
       // Step 3: Compile the PIP-01 Escrow Descriptor
       const escrowTemplate = compileEscrowDescriptor(
-        DEFAULT_ESCROW_PARAMS,
+        { ...DEFAULT_ESCROW_PARAMS, lightningAddress: formData.lightningAddress },
         agentNumber,
       );
 
@@ -131,6 +131,7 @@ export function useAgentOnboarding(): UseAgentOnboardingReturn {
         currency: formData.currency,
         floatMsat,
         escrowNaddr,
+        lightningAddress: formData.lightningAddress,
         ...(formData.location && { location: formData.location }),
       });
 
@@ -162,6 +163,7 @@ export function useAgentOnboarding(): UseAgentOnboardingReturn {
         kioskName: formData.kioskName,
         currency: formData.currency,
         floatMsat,
+        lightningAddress: formData.lightningAddress,
         escrowNaddr,
         agentNaddr,
         onboardedAt: Math.floor(Date.now() / 1000),

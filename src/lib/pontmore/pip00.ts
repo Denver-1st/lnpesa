@@ -16,6 +16,7 @@
  *   currency    — fiat currency code (KES, UGX, etc.)
  *   float       — float balance in millisatoshi
  *   escrow      — naddr reference to PIP-01 escrow descriptor
+ *   ln_address  — agent's Lightning Address for settlement
  *   location    — optional location description
  *   commission  — optional commission rate in basis points
  *   t           — "pesaln" tag for protocol-level discovery
@@ -46,6 +47,7 @@ export function compileAgentDefinition(
     currency,
     floatMsat,
     escrowNaddr,
+    lightningAddress,
     location,
     commissionBps,
   } = params;
@@ -56,6 +58,7 @@ export function compileAgentDefinition(
     ['currency', currency],
     ['float', String(floatMsat)],
     ['escrow', escrowNaddr],
+    ['ln_address', lightningAddress],
     ['t', 'pesaln'],
     ['alt', `PesaLN Agent — ${kioskName} (${agentNumber})`],
   ];
@@ -77,6 +80,7 @@ export function compileAgentDefinition(
     currency,
     float_msat: floatMsat,
     escrow_ref: escrowNaddr,
+    lightning_address: lightningAddress,
     ...(location && { location }),
     ...(commissionBps !== undefined && { commission_bps: commissionBps }),
   });
@@ -103,10 +107,11 @@ export function parseAgentDefinition(event: NostrEvent): AgentDefinition | null 
   const currency = getTag('currency');
   const floatMsat = getTag('float');
   const escrowNaddr = getTag('escrow');
+  const lightningAddress = getTag('ln_address');
   const location = getTag('location');
   const commissionBps = getTag('commission');
 
-  if (!agentNumber || !kioskName || !currency || !floatMsat || !escrowNaddr) {
+  if (!agentNumber || !kioskName || !currency || !floatMsat || !escrowNaddr || !lightningAddress) {
     return null;
   }
 
@@ -116,6 +121,7 @@ export function parseAgentDefinition(event: NostrEvent): AgentDefinition | null 
     currency: currency as AgentDefinition['currency'],
     floatMsat: parseInt(floatMsat, 10),
     escrowNaddr,
+    lightningAddress,
     ...(location && { location }),
     ...(commissionBps !== undefined && { commissionBps: parseInt(commissionBps, 10) }),
     event,

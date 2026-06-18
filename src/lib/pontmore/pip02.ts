@@ -18,7 +18,8 @@
  *   currency       — fiat currency code
  *   msat           — amount in millisatoshi
  *   rate           — exchange rate (msat per fiat unit)
- *   payment_hash   — Lightning hold-invoice payment hash (32-byte hex)
+ *   ln_address     — Lightning Address that receives payment for this swap
+ *   payment_hash   — Lightning payment hash (32-byte hex)
  *   e              — reference to previous swap event (for state updates)
  *   t              — "pesaln" tag for protocol-level discovery
  *   alt            — human-readable description (NIP-31)
@@ -53,6 +54,7 @@ export function compileSwapRequest(
     currency,
     msatAmount,
     rate,
+    lnAddress,
     paymentHash,
     paymentRequest,
     initialState = 'requested',
@@ -78,6 +80,10 @@ export function compileSwapRequest(
     ['alt', `PesaLN Swap — ${direction} ${fiatAmount} ${currency} (${initialState})`],
   ];
 
+  if (lnAddress) {
+    tags.push(['ln_address', lnAddress]);
+  }
+
   if (paymentHash) {
     tags.push(['payment_hash', paymentHash]);
   }
@@ -99,6 +105,7 @@ export function compileSwapRequest(
     currency,
     msat_amount: msatAmount,
     rate,
+    ...(lnAddress && { ln_address: lnAddress }),
     ...(paymentHash && { payment_hash: paymentHash }),
     ...(paymentRequest && { payment_request: paymentRequest }),
     ...(previousEventId && { previous_event: previousEventId }),
@@ -144,6 +151,7 @@ export function compileSwapStateUpdate(
   const currency = getTag('currency');
   const msatAmount = getTag('msat');
   const rate = getTag('rate');
+  const lnAddress = getTag('ln_address');
   const paymentHash = getTag('payment_hash');
 
   if (!agentPubkey || !direction || !fiatAmount || !currency || !msatAmount || !rate) {
@@ -157,6 +165,7 @@ export function compileSwapStateUpdate(
     currency: currency as SwapRequestParams['currency'],
     msatAmount: parseInt(msatAmount, 10),
     rate: parseFloat(rate),
+    ...(lnAddress && { lnAddress }),
     ...(paymentHash && { paymentHash }),
     initialState: newState,
     previousEventId: previousEvent.id,
@@ -180,6 +189,7 @@ export function parseSwapRequest(event: NostrEvent): SwapRequest | null {
   const currency = getTag('currency');
   const msatAmount = getTag('msat');
   const rate = getTag('rate');
+  const lnAddress = getTag('ln_address');
   const paymentHash = getTag('payment_hash');
   const previousEventId = getTag('e');
 
@@ -196,6 +206,7 @@ export function parseSwapRequest(event: NostrEvent): SwapRequest | null {
     currency: currency as SwapRequest['currency'],
     msatAmount: parseInt(msatAmount, 10),
     rate: parseFloat(rate),
+    ...(lnAddress && { lnAddress }),
     ...(paymentHash && { paymentHash }),
     ...(previousEventId && { previousEventId }),
     event,

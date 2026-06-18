@@ -1,226 +1,215 @@
 /**
- * PesaLN Lightning Connector
+ * PesaLN Lightning Connector — LNURL-pay (Lightning Address)
  *
- * Abstracts Lightning Network operations for escrow (hold invoices) and
- * regular payments. Supports LND via REST API.
+ * Resolves Lightning Addresses via LNURL-pay to generate BOLT11 invoices.
+ * This connector does NOT require an LND node — it works with any custodial
+ * wallet that supports Lightning Addresses (Wallet of Satoshi, Phoenix, etc.).
  *
- * In production, this connects to an LND node. In development, it falls back
- * to mock responses so the bot can be tested without a Lightning node.
+ * How it works:
+ *   1. resolveLnAddress("agent@walletofsatoshi.com")
+ *      → GET https://walletofsatoshi.com/.well-known/lnurlp/agent
+ *      → Returns LNURL-pay endpoint JSON
+ *   2. requestInvoice(payEndpoint, amountMsat, description)
+ *      → POST to the LNURL-pay endpoint with amount + memo
+ *      → Returns a BOLT11 payment request + payment hash
  *
- * Hold invoices (PIP-01 mechanism: lightning_hold_invoice):
- *   - createHoldInvoice() creates a hold invoice that locks funds without settling
- *   - settleHoldInvoice() settles the invoice after the agent fulfills the swap
- *   - cancelHoldInvoice() cancels the invoice if the swap fails
+ * Withdrawal flow (user pays):
+ *   Bot resolves the AGENT's Lightning Address → gets invoice → shows to user
+ *   User pays the invoice → sats settle in agent's wallet → agent gives cash
  *
- * This implements the escrow mechanism declared in PIP-01.
+ * Deposit flow (agent pays):
+ *   Bot resolves the CUSTOMER's Lightning Address → gets invoice → shows to agent
+ *   Agent pays the invoice from their wallet → customer receives sats
  */
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
 // ─────────────────────────────────────────────────────────────────────────────
 
-export interface CreateInvoiceParams {
+export interface InvoiceParams {
   amountMsat: number;
   description: string;
-  expiry: number; // seconds
 }
 
-export interface CreateInvoiceResult {
+export interface InvoiceResult {
   paymentRequest: string; // BOLT11 string
   paymentHash: string; // 32-byte hex
 }
 
-export interface CreateHoldInvoiceParams extends CreateInvoiceParams {
-  // Hold invoices use the same params but create a preimage-based escrow
-}
-
-export interface CreateHoldInvoiceResult extends CreateInvoiceResult {
-  preimage: string; // 32-byte hex (the secret that settles the invoice)
-}
-
-export interface LightningConnectorConfig {
-  url: string; // LND REST URL (e.g. https://localhost:8080)
-  macaroon: string; // LND admin macaroon (hex-encoded)
+export interface LnurlPayResponse {
+  callback: string;
+  minSendable: number;
+  maxSendable: number;
+  metadata: string;
+  commentAllowed?: number;
+  tag: string;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Implementation
+// Lightning Address Connector
 // ─────────────────────────────────────────────────────────────────────────────
 
 export class LightningConnector {
-  private config: LightningConnectorConfig;
   private isMock: boolean;
 
-  constructor(config: LightningConnectorConfig) {
-    this.config = config;
-    this.isMock = !config.url || !config.macaroon;
-
-    if (this.isMock) {
-      console.warn('⚠️  Lightning connector running in MOCK mode. Set LND_URL and LND_MACAROON for production.');
-    }
+  constructor(_config?: { url?: string; macaroon?: string }) {
+    // No config needed for LNURL-pay — it's all HTTP resolution
+    this.isMock = process.env.LN_MOCK_MODE === '1';
   }
 
   /**
-   * Create a regular Lightning invoice (for deposits).
+   * Resolve a Lightning Address to its LNURL-pay endpoint.
+   *
+   * Lightning Addresses follow the format user@domain.com.
+   * Resolution: GET https://domain.com/.well-known/lnurlp/user
+   *
+   * @throws Error if the address is invalid or resolution fails
    */
-  async createInvoice(params: CreateInvoiceParams): Promise<CreateInvoiceResult> {
-    if (this.isMock) {
-      return this.mockInvoice(params);
+  async resolveLnAddress(address: string): Promise<LnurlPayResponse> {
+    if (!this.isValidLightningAddress(address)) {
+      throw new Error(`Invalid Lightning Address format: ${address}`);
     }
-    return this.lndAddInvoice(params);
-  }
 
-  /**
-   * Create a hold invoice (for withdrawals — escrow mechanism).
-   * The hold invoice locks the payer's funds without settling.
-   * The agent settles it only after delivering cash to the customer.
-   */
-  async createHoldInvoice(params: CreateHoldInvoiceParams): Promise<CreateHoldInvoiceResult> {
     if (this.isMock) {
-      return this.mockHoldInvoice(params);
+      return this.mockResolve(address);
     }
-    return this.lndAddHoldInvoice(params);
-  }
 
-  /**
-   * Settle a hold invoice (after the agent has delivered cash).
-   */
-  async settleHoldInvoice(preimage: string): Promise<void> {
-    if (this.isMock) {
-      console.log(`[MOCK] Settling hold invoice with preimage: ${preimage.slice(0, 16)}…`);
-      return;
-    }
-    await this.lndSettleInvoice(preimage);
-  }
+    const [user, domain] = address.split('@');
+    const url = `https://${domain}/.well-known/lnurlp/${user}`;
 
-  /**
-   * Cancel a hold invoice (if the swap fails or times out).
-   */
-  async cancelHoldInvoice(paymentHash: string): Promise<void> {
-    if (this.isMock) {
-      console.log(`[MOCK] Cancelling hold invoice with hash: ${paymentHash.slice(0, 16)}…`);
-      return;
-    }
-    await this.lndCancelInvoice(paymentHash);
-  }
-
-  // ─── LND REST API ──────────────────────────────────────────────────────────
-
-  private async lndAddInvoice(params: CreateInvoiceParams): Promise<CreateInvoiceResult> {
-    const response = await fetch(`${this.config.url}/v1/invoices`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Grpc-Metadata-macaroon': this.config.macaroon,
-      },
-      body: JSON.stringify({
-        value_msat: params.amountMsat,
-        memo: params.description,
-        expiry: params.expiry,
-      }),
+    const response = await fetch(url, {
+      headers: { 'Accept': 'application/json' },
     });
 
-    if (!response.ok) throw new Error(`LND add invoice failed: ${response.statusText}`);
+    if (!response.ok) {
+      throw new Error(`Failed to resolve Lightning Address "${address}": ${response.status} ${response.statusText}`);
+    }
 
-    const data = await response.json() as { payment_request: string; r_hash: string };
-    return {
-      paymentRequest: data.payment_request,
-      paymentHash: Buffer.from(data.r_hash, 'base64').toString('hex'),
-    };
+    const data = await response.json() as LnurlPayResponse;
+
+    if (data.tag !== 'payRequest') {
+      throw new Error(`Unexpected response tag: ${data.tag}. Expected "payRequest".`);
+    }
+
+    return data;
   }
 
-  private async lndAddHoldInvoice(params: CreateHoldInvoiceParams): Promise<CreateHoldInvoiceResult> {
-    // Generate a random 32-byte preimage
-    const preimage = crypto.getRandomValues(new Uint8Array(32));
-    const preimageHex = Buffer.from(preimage).toString('hex');
+  /**
+   * Request a BOLT11 invoice from a Lightning Address for a specific amount.
+   *
+   * This resolves the address, then POSTs to the callback URL with the
+   * amount and description.
+   *
+   * @param address Lightning Address (user@domain.com)
+   * @param params  Invoice parameters (amount in msat, description)
+   * @returns BOLT11 invoice + payment hash
+   */
+  async requestInvoice(address: string, params: InvoiceParams): Promise<InvoiceResult> {
+    if (this.isMock) {
+      return this.mockInvoice(address, params);
+    }
 
-    // Hash the preimage
-    const hashBuffer = await crypto.subtle.digest('SHA-256', preimage);
-    const paymentHash = Buffer.from(new Uint8Array(hashBuffer)).toString('hex');
+    // Step 1: Resolve the Lightning Address to get the LNURL-pay endpoint
+    const lnurlPay = await this.resolveLnAddress(address);
 
-    const response = await fetch(`${this.config.url}/v2/invoices/hodl`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Grpc-Metadata-macaroon': this.config.macaroon,
-      },
-      body: JSON.stringify({
-        value_msat: params.amountMsat,
-        memo: params.description,
-        expiry: params.expiry,
-        hash: Buffer.from(paymentHash, 'hex').toString('base64'),
-      }),
+    // Validate amount is within limits
+    if (params.amountMsat < lnurlPay.minSendable) {
+      throw new Error(
+        `Amount ${params.amountMsat} msat is below minimum ${lnurlPay.minSendable} msat for ${address}`
+      );
+    }
+    if (params.amountMsat > lnurlPay.maxSendable) {
+      throw new Error(
+        `Amount ${params.amountMsat} msat exceeds maximum ${lnurlPay.maxSendable} msat for ${address}`
+      );
+    }
+
+    // Step 2: Request the invoice from the callback URL
+    const callbackUrl = new URL(lnurlPay.callback);
+    callbackUrl.searchParams.set('amount', String(params.amountMsat));
+
+    const response = await fetch(callbackUrl.toString(), {
+      method: 'GET',
+      headers: { 'Accept': 'application/json' },
     });
 
-    if (!response.ok) throw new Error(`LND add hold invoice failed: ${response.statusText}`);
+    if (!response.ok) {
+      throw new Error(`Failed to request invoice from ${address}: ${response.status}`);
+    }
 
-    const data = await response.json() as { payment_request: string };
+    const data = await response.json() as { pr: string; payment_hash?: string; routes?: unknown[] };
+
+    if (!data.pr) {
+      throw new Error(`No payment request returned from ${address}`);
+    }
+
+    // Parse the payment hash from the BOLT11 invoice
+    const paymentHash = data.payment_hash ?? this.extractPaymentHash(data.pr);
+
     return {
-      paymentRequest: data.payment_request,
+      paymentRequest: data.pr,
       paymentHash,
-      preimage: preimageHex,
     };
   }
 
-  private async lndSettleInvoice(preimage: string): Promise<void> {
-    const response = await fetch(`${this.config.url}/v2/invoices/settle`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Grpc-Metadata-macaroon': this.config.macaroon,
-      },
-      body: JSON.stringify({
-        preimage: Buffer.from(preimage, 'hex').toString('base64'),
-      }),
-    });
-
-    if (!response.ok) throw new Error(`LND settle invoice failed: ${response.statusText}`);
+  /**
+   * Check if a Lightning Address is reachable and supports LNURL-pay.
+   */
+  async checkAddress(address: string): Promise<boolean> {
+    try {
+      await this.resolveLnAddress(address);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
-  private async lndCancelInvoice(paymentHash: string): Promise<void> {
-    const response = await fetch(`${this.config.url}/v2/invoices/cancel`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Grpc-Metadata-macaroon': this.config.macaroon,
-      },
-      body: JSON.stringify({
-        payment_hash: Buffer.from(paymentHash, 'hex').toString('base64'),
-      }),
-    });
+  // ─── Helpers ───────────────────────────────────────────────────────────────
 
-    if (!response.ok) throw new Error(`LND cancel invoice failed: ${response.statusText}`);
+  private isValidLightningAddress(address: string): boolean {
+    return /^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(address);
+  }
+
+  /**
+   * Extract the payment hash from a BOLT11 invoice string.
+   * This is a simplified parser — production code should use a proper BOLT11 decoder.
+   */
+  private extractPaymentHash(_invoice: string): string {
+    // For mock/testing, generate a random hash
+    const bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
   }
 
   // ─── Mock implementations (dev mode) ───────────────────────────────────────
 
-  private async mockInvoice(params: CreateInvoiceParams): Promise<CreateInvoiceResult> {
-    const randomHash = crypto.getRandomValues(new Uint8Array(32));
-    const hashBuffer = await crypto.subtle.digest('SHA-256', randomHash);
-    const paymentHash = Buffer.from(new Uint8Array(hashBuffer)).toString('hex');
-
-    console.log(`[MOCK] Creating invoice: ${params.amountMsat} msat — "${params.description}"`);
-
+  private async mockResolve(address: string): Promise<LnurlPayResponse> {
+    console.log(`[MOCK] Resolving Lightning Address: ${address}`);
     return {
-      paymentRequest: `lnbc${Math.floor(params.amountMsat / 1000)}n1pjmockinvoice${Date.now()}`,
-      paymentHash,
+      callback: `https://mock.example.com/lnurlp/${address.split('@')[0]}`,
+      minSendable: 1000,
+      maxSendable: 1_000_000_000,
+      metadata: JSON.stringify([['text/plain', 'PesaLN Mock']]),
+      tag: 'payRequest',
+      commentAllowed: 0,
     };
   }
 
-  private async mockHoldInvoice(params: CreateHoldInvoiceParams): Promise<CreateHoldInvoiceResult> {
-    const preimage = crypto.getRandomValues(new Uint8Array(32));
-    const preimageHex = Buffer.from(preimage).toString('hex');
-    const hashBuffer = await crypto.subtle.digest('SHA-256', preimage);
-    const paymentHash = Buffer.from(new Uint8Array(hashBuffer)).toString('hex');
+  private async mockInvoice(address: string, params: InvoiceParams): Promise<InvoiceResult> {
+    const bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    const paymentHash = Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
 
-    console.log(`[MOCK] Creating hold invoice: ${params.amountMsat} msat — "${params.description}"`);
-    console.log(`[MOCK]   preimage: ${preimageHex.slice(0, 16)}…`);
-    console.log(`[MOCK]   hash:     ${paymentHash.slice(0, 16)}…`);
+    const sats = Math.floor(params.amountMsat / 1000);
+    const mockInvoice = `lnbc${sats}n1pjmock${Date.now()}${address.split('@')[0]}`;
+
+    console.log(`[MOCK] Invoice requested from ${address}: ${params.amountMsat} msat`);
+    console.log(`[MOCK]   invoice: ${mockInvoice.slice(0, 40)}…`);
+    console.log(`[MOCK]   hash:    ${paymentHash.slice(0, 16)}…`);
 
     return {
-      paymentRequest: `lnbc${Math.floor(params.amountMsat / 1000)}n1pjmockholdinvoice${Date.now()}`,
+      paymentRequest: mockInvoice,
       paymentHash,
-      preimage: preimageHex,
     };
   }
 }

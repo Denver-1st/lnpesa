@@ -12,6 +12,11 @@
  * Design principle: the Nostr pubkey is the canonical agent identity. All
  * protocol events are signed by the agent's keypair and discoverable via
  * standard NIP-01 filters.
+ *
+ * Settlement model: agents do NOT run their own Lightning nodes. Instead, each
+ * agent declares a Lightning Address (e.g. agent@walletofsatoshi.com) where
+ * Lightning payments are settled via LNURL-pay. This makes PesaLN accessible
+ * to agents who use custodial Lightning wallets.
  */
 
 import type { NostrEvent } from '@nostrify/nostrify';
@@ -34,10 +39,19 @@ export const PONTMORE_KIND_SWAP = 7300;
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Supported escrow mechanisms. The mechanism determines how funds are held
+ * Supported escrow mechanisms. The mechanism determines how funds are settled
  * during a swap. New mechanisms can be added via future PIPs.
+ *
+ * - `lightning_address`: Settlement via LNURL-pay to a Lightning Address.
+ *   The agent declares their LN address; the bot resolves invoices via
+ *   LNURL-pay. No Lightning node required — works with custodial wallets.
+ * - `lightning_hold_invoice`: Settlement via LND hold invoices. Requires the
+ *   agent (or bot operator) to run an LND node. Provides cryptographic escrow.
+ * - `lightning_payment`: Direct Lightning payment (no escrow).
+ * - `onchain_htlc`: On-chain HTLC (future).
  */
 export type EscrowMechanism =
+  | 'lightning_address'
   | 'lightning_hold_invoice'
   | 'lightning_payment'
   | 'onchain_htlc';
@@ -57,12 +71,20 @@ export type LightningNetwork = 'mainnet' | 'testnet' | 'signet';
  * The escrow descriptor MUST be published before the agent definition (PIP-00)
  * so that the agent record can reference it. The descriptor declares the
  * settlement mechanism and its parameters.
+ *
+ * For `lightning_address` mechanism, the `lightningAddress` field is required.
  */
 export interface EscrowDescriptorParams {
   /** Lightning network for escrow invoices */
   network: LightningNetwork;
   /** Escrow mechanism type */
   mechanism: EscrowMechanism;
+  /**
+   * Agent's Lightning Address (e.g. "agent@walletofsatoshi.com").
+   * Required for `lightning_address` mechanism. Lightning payments settle
+   * to this address via LNURL-pay.
+   */
+  lightningAddress: string;
   /** Maximum settlement window in seconds before escrow expires */
   settlementTimeout: number;
   /** Minimum swap amount in millisatoshi (0 = no minimum) */
@@ -81,6 +103,8 @@ export interface EscrowDescriptor {
   id: string;
   network: LightningNetwork;
   mechanism: EscrowMechanism;
+  /** Agent's Lightning Address for settlement */
+  lightningAddress: string;
   settlementTimeout: number;
   minAmountMsat: number;
   maxAmountMsat: number;
@@ -104,6 +128,10 @@ export type AgentCurrency = 'KES' | 'UGX' | 'TZS' | 'RWF' | 'USD';
  *
  * The agent's Nostr pubkey (the event signer) is the canonical identity.
  * The `d` tag carries the unique 6-digit agent number.
+ *
+ * The `lightningAddress` is the agent's Lightning Address where incoming
+ * Lightning payments settle (e.g. withdrawals where the user pays Lightning
+ * to receive cash).
  */
 export interface AgentDefinitionParams {
   /** 6-digit agent number (e.g. "042193") */
@@ -116,6 +144,11 @@ export interface AgentDefinitionParams {
   floatMsat: number;
   /** NIP-19 naddr reference to the PIP-01 escrow descriptor */
   escrowNaddr: string;
+  /**
+   * Agent's Lightning Address (e.g. "agent@walletofsatoshi.com").
+   * This is where Lightning payments to the agent settle.
+   */
+  lightningAddress: string;
   /** Optional location description (e.g. "Nairobi, Kenya") */
   location?: string;
   /** Optional commission rate in basis points (e.g. 150 = 1.5%) */
@@ -131,6 +164,8 @@ export interface AgentDefinition {
   currency: AgentCurrency;
   floatMsat: number;
   escrowNaddr: string;
+  /** Agent's Lightning Address for settlement */
+  lightningAddress: string;
   location?: string;
   commissionBps?: number;
   /** The originating Nostr event */
@@ -143,6 +178,11 @@ export interface AgentDefinition {
 
 /**
  * Direction of a swap from the customer's perspective.
+ *
+ * - `withdraw`: Customer pays Lightning, receives fiat cash from agent.
+ *   Initiated by the CUSTOMER. Payment settles to the agent's LN address.
+ * - `deposit`: Customer pays fiat cash to agent, receives Lightning.
+ *   Initiated by the AGENT. Payment goes to the customer's LN address.
  */
 export type SwapDirection = 'withdraw' | 'deposit';
 
@@ -150,14 +190,20 @@ export type SwapDirection = 'withdraw' | 'deposit';
  * Lifecycle states for a PIP-02 Swap Request. States progress forward only;
  * transitions are validated before publishing state-update events.
  *
- *   requested → escrow_pending → escrow_settled → fulfilled
+ *   requested → payment_pending → payment_received → fulfilled
  *          ↘                        ↘
  *           cancelled               failed
+ *
+ * For `lightning_address` mechanism, the escrow states are:
+ *   requested      → swap created, invoice generated via LNURL-pay
+ *   payment_pending → invoice presented to payer, awaiting payment
+ *   payment_received → payment confirmed by the receiving wallet
+ *   fulfilled      → cash/asset delivered to the counterparty
  */
 export type SwapState =
   | 'requested'
-  | 'escrow_pending'
-  | 'escrow_settled'
+  | 'payment_pending'
+  | 'payment_received'
   | 'fulfilled'
   | 'cancelled'
   | 'failed';
@@ -168,6 +214,10 @@ export type SwapState =
  * Sensitive data (phone numbers, customer identifiers) MUST NOT be placed in
  * the event content or indexed tags — they belong in the private message lane
  * (NIP-44 encrypted DMs between the bot and the agent).
+ *
+ * For withdrawals: `lnAddress` is the agent's Lightning Address (where the
+ * user pays). For deposits: `lnAddress` is the customer's Lightning Address
+ * (where the agent pays).
  */
 export interface SwapRequestParams {
   /** Agent pubkey targeted by this swap (the `p` tag) */
@@ -182,7 +232,13 @@ export interface SwapRequestParams {
   msatAmount: number;
   /** Exchange rate applied (msat per fiat unit) */
   rate: number;
-  /** Lightning hold-invoice payment hash (32-byte hex) */
+  /**
+   * Lightning Address that receives payment for this swap.
+   * For withdrawals: the agent's LN address (user pays here).
+   * For deposits: the customer's LN address (agent pays here).
+   */
+  lnAddress?: string;
+  /** Lightning payment hash (32-byte hex) from the LNURL-pay invoice */
   paymentHash?: string;
   /** Optional BOLT11 payment request (use private lane for production) */
   paymentRequest?: string;
@@ -205,6 +261,7 @@ export interface SwapRequest {
   currency: AgentCurrency;
   msatAmount: number;
   rate: number;
+  lnAddress?: string;
   paymentHash?: string;
   paymentRequest?: string;
   previousEventId?: string;
@@ -240,6 +297,8 @@ export interface AgentIdentity {
   currency: AgentCurrency;
   /** Float balance in msat */
   floatMsat: number;
+  /** Agent's Lightning Address for settlement */
+  lightningAddress: string;
   /** NIP-19 naddr of the published PIP-01 escrow descriptor */
   escrowNaddr: string;
   /** NIP-19 naddr of the published PIP-00 agent definition */
@@ -252,11 +311,18 @@ export interface AgentIdentity {
 // Validation helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Valid state transitions for the PIP-02 swap state machine. */
+/**
+ * Valid state transitions for the PIP-02 swap state machine.
+ *
+ * Updated for `lightning_address` mechanism (no hold invoices):
+ *   requested → payment_pending → payment_received → fulfilled
+ *          ↘                        ↘
+ *           cancelled               failed
+ */
 export const VALID_TRANSITIONS: Record<SwapState, SwapState[]> = {
-  requested: ['escrow_pending', 'cancelled', 'failed'],
-  escrow_pending: ['escrow_settled', 'cancelled', 'failed'],
-  escrow_settled: ['fulfilled', 'failed'],
+  requested: ['payment_pending', 'cancelled', 'failed'],
+  payment_pending: ['payment_received', 'cancelled', 'failed'],
+  payment_received: ['fulfilled', 'failed'],
   fulfilled: [],
   cancelled: [],
   failed: [],
@@ -278,3 +344,11 @@ export const CURRENCIES: { code: AgentCurrency; label: string; symbol: string; f
   { code: 'RWF', label: 'Rwandan Franc', symbol: 'RF', flag: '🇷🇼' },
   { code: 'USD', label: 'US Dollar', symbol: '$', flag: '🇺🇸' },
 ];
+
+/**
+ * Validate a Lightning Address format (user@domain).
+ * Returns true if the format is valid.
+ */
+export function isValidLightningAddress(address: string): boolean {
+  return /^[a-z0-9._-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(address);
+}

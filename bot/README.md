@@ -3,6 +3,15 @@
 The Node.js Telegram Bot service for PesaLN. Acts as the UX wrapper for the
 decentralized mobile money gateway.
 
+## Role Separation
+
+- **Users** can only initiate **withdrawals** (pay Lightning → receive cash)
+- **Agents** initiate **deposits** (collect cash → send Lightning to customer)
+
+Settlement is via **Lightning Address (LNURL-pay)**. No LND node required.
+Agents declare their Lightning Address during onboarding; the bot resolves
+invoices via standard LNURL-pay.
+
 ## Quick Start
 
 ```bash
@@ -11,7 +20,7 @@ npm install
 
 # 2. Copy and configure environment
 cp .env.example .env
-# Edit .env with your bot token, LND credentials, etc.
+# Edit .env with your bot token, etc.
 
 # 3. Run the bot
 npm start
@@ -28,32 +37,26 @@ npm run dev
 | `DB_PATH`         | No       | SQLite database path (default: `./data/pesaln.db`) |
 | `ENCRYPTION_KEY`  | Yes*     | AES-256 key for nsec encryption at rest        |
 | `NOSTR_RELAYS`    | No       | Comma-separated Nostr relay URLs               |
-| `LND_URL`         | No       | LND REST API URL (omit for mock mode)          |
-| `LND_MACAROON`    | No       | LND admin macaroon (hex)                       |
+| `LN_MOCK_MODE`    | No       | Set to `1` for mock Lightning (dev only)       |
 
 \* `ENCRYPTION_KEY` has a default dev value — **change it in production!**
 
-## Bot Commands
+## How Lightning Settlement Works
 
-| Command   | Description                                    |
-|-----------|------------------------------------------------|
-| `/start`  | Main menu with inline keyboard                 |
-| `/agent`  | View your agent profile                        |
-| `/swaps`  | View your recent swap history                  |
-| `/help`   | Help text                                      |
+### Withdrawal (user pays → agent delivers cash)
+1. User enters amount in the bot
+2. Bot resolves invoice from the **agent's** Lightning Address via LNURL-pay
+3. Bot shows the BOLT11 invoice to the user
+4. User pays the invoice → sats settle in agent's custodial wallet
+5. Agent delivers cash to the user
+
+### Deposit (agent collects cash → sends Lightning)
+1. Agent enters amount + customer's Lightning Address
+2. Bot resolves invoice from the **customer's** Lightning Address via LNURL-pay
+3. Bot shows the BOLT11 invoice to the agent
+4. Agent pays from their wallet → customer receives sats
 
 ## Architecture
 
 See [../ARCHITECTURE.md](../ARCHITECTURE.md) for the full system design.
 
-The bot:
-1. Handles `/start` with an inline keyboard (Withdraw, Deposit, Become an Agent)
-2. Opens the React WebApp for agent onboarding
-3. Intercepts `web_app_data` to register agents in SQLite (nsec encrypted at rest)
-4. Creates PIP-02 Swap Requests (Kind 7300) for withdrawals and deposits
-5. Signs swap events with the agent's Nostr key and publishes to relays
-
-## Deployment
-
-This service requires a Node.js runtime. Deploy to Railway, Fly.io, or Render.
-See [../ARCHITECTURE.md#telegram-bot-backend](../ARCHITECTURE.md) for details.
