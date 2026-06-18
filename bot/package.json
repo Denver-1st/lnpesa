@@ -1,0 +1,22 @@
+{
+  "name": "pesaln-bot",
+  "version": "1.0.0",
+  "description": "PesaLN Telegram Bot — decentralized mobile money gateway on Lightning + Pontmore Protocol",
+  "type": "module",
+  "scripts": {
+    "start": "tsx index.ts",
+    "dev": "tsx watch index.ts",
+    "build": "tsc"
+  },
+  "dependencies": {
+    "grammy": "^1.30.0",
+    "better-sqlite3": "^11.0.0",
+    "nostr-tools": "^2.23.3"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.0",
+    "@types/node": "^24.0.0",
+    "@types/better-sqlite3": "^7.6.0",
+    "typescript": "^5.6.0"
+  }
+}
